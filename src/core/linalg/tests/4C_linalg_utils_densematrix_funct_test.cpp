@@ -178,7 +178,7 @@ namespace
     unsigned int num_of_iters = 0;
     sqrt_A = Core::LinAlg::matrix_sqrt(A, sqrt_err_status, num_of_iters,
         Core::LinAlg::MatrixSqrtCalcMethod::db_iter_scaled_product);
-    EXPECT_EQ(num_of_iters, 4);
+    EXPECT_EQ(num_of_iters, 5);
     FOUR_C_ASSERT_ALWAYS(sqrt_err_status == Core::LinAlg::MatrixFunctErrorType::no_errors,
         "Computation of matrix square root (3x3) using the DB iteration (scaled, product form, "
         "save number of iterations) "

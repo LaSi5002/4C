@@ -78,7 +78,7 @@ namespace
     double mu_k = std::pow(inv_abs_detM_k, exponent);
 
     // set relative error tolerance \f$ \eta \f$ from stopping criterion Eq. (6.31)
-    const double err_tolerance = 1.0e-8;
+    const double err_tolerance = 1.0e-15;
 
     // set maximum number of iterations
     const unsigned int max_num_iter = 50;
