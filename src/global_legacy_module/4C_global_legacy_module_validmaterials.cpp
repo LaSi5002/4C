@@ -3076,6 +3076,29 @@ std::unordered_map<Core::Materials::MaterialType, Core::IO::InputSpec> Global::v
                         "Newton--Raphson estimates, as presented "
                         "in Ana, Schmidt, Wall: An Adaptive Strategy for Initial Estimates in the "
                         "Local Newton-Raphson Integration of (Visco)plasticity Models, Preprint",
+                    .required = false}),
+            group<ViscoplastUtils::LocalTimIntAnalysisParams>("LOCAL_TIMINT_ANALYSIS",
+                {
+                    parameter<bool>("ANALYZE_LOCAL_TIMINT",
+                        {.description = "analyze local time integration?",
+                            .default_value = false,
+                            .store = in_struct(&ViscoplastUtils::LocalTimIntAnalysisParams::
+                                    analyze_local_timint)}),
+                    parameter<int>("ELE_GID",
+                        {.description = "global element id to perform the analysis for ",
+                            .default_value = 0,
+                            .store =
+                                in_struct(&ViscoplastUtils::LocalTimIntAnalysisParams::ele_gid)}),
+                    parameter<double>("REL_TOL_COMPUTATION_TIME",
+                        {.description = " relative tolerance used to determine convergence of "
+                                        "the computation time ",
+                            .default_value = 1.0e-3,
+                            .store = in_struct(&ViscoplastUtils::LocalTimIntAnalysisParams::
+                                    rel_tol_computation_time)}),
+
+                },
+                {.description = "settings for analyzing local time integration using the "
+                                "implemented analysis framework",
                     .required = false})},
         {.description = "Versatile transversely isotropic (or isotropic) viscoplasticity model for "
                         "finite deformations with isotropic hardening, using user-defined "

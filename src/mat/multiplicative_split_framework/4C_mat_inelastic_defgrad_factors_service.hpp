@@ -1819,6 +1819,21 @@ namespace Mat
         std::vector<PredictorInterpolator> predictor_interpolators_;
       };
     }  // namespace AdaptiveEstimateInterpolation
+
+    //! parameters for the analysis framework for local time integration: tracking the Local Newton
+    //! and the Adaptive Estimate Interpolation at a given element
+    struct LocalTimIntAnalysisParams
+    {
+      //! is the analysis framework used
+      bool analyze_local_timint;
+
+      //! global element id
+      int ele_gid;
+
+      //! relative tolerance used to determine convergence of the computation time
+      double rel_tol_computation_time;
+    };
+
   }  // namespace InelasticDefgradTransvIsotropElastViscoplastUtils
 
 }  // namespace Mat
