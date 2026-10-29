@@ -707,7 +707,10 @@ Mat::PAR::InelasticDefgradTransvIsotropElastViscoplast::
           matdata.parameters.get<ViscoplastUtils::ErrorRegistrationSettings>(
               "ERROR_REGISTRATION_SETTINGS")),
       adaptive_estimate_interpolation_params_(
-          matdata.parameters.get<AEI::AEIParams>("ADAPTIVE_ESTIMATE_INTERPOLATION"))
+          matdata.parameters.get<AEI::AEIParams>("ADAPTIVE_ESTIMATE_INTERPOLATION")),
+      local_timint_analysis_params_(
+          matdata.parameters.get<ViscoplastUtils::LocalTimIntAnalysisParams>(
+              "LOCAL_TIMINT_ANALYSIS"))
 {
   // consistency check: yield parameters in case of transversely-isotropic behavior
   const bool all_yield_cond_param_specified =
@@ -1889,6 +1892,17 @@ void Mat::InelasticDefgradTransvIsotropElastViscoplast::pre_evaluate(
   time_step_quantities_.pre_evaluate(gp);
   // call preevaluate method of the viscoplastic law
   viscoplastic_laws_at_gp_[gp]->pre_evaluate(params);
+
+  // local time integration analysis: initialization, only in the corresponding element and on the
+  // owner rank!
+  if (parameter()->analyze_local_timint()) init_local_timint_analysis();
+
+  // set total time for the local time integration analysis -> only do it once, at the first GP
+  if (local_timint_analysis_.has_value() && gp == 0)
+  {
+    local_timint_analysis_->set_time(*context.total_time);
+    local_timint_analysis_->set_track_quantities(true);
+  }
 }
 
 /*--------------------------------------------------------------------*
@@ -3197,6 +3211,19 @@ void Mat::InelasticDefgradTransvIsotropElastViscoplast::evaluate_inverse_inelast
   const double temperature =
       params_.isParameter("temperature") ? params_.get<double>("temperature") : ref_temperature_;
   iFinM = constitutive_update(reduced_kinematics.defgrad, temperature).inv_plastic_defgrad;
+
+  // track return mapping time
+  if (local_timint_analysis_.has_value())
+  {
+    local_timint_analysis_->increment_constitutive_update_time(gp_,
+        get_converged_computation_time("Constitutive update",
+            parameter()->local_timint_analysis_params().rel_tol_computation_time,
+            [this, &iFinM, &reduced_kinematics, &temperature]()
+            {
+              iFinM =
+                  constitutive_update(reduced_kinematics.defgrad, temperature).inv_plastic_defgrad;
+            }));
+  }
 }
 
 /*--------------------------------------------------------------------*
@@ -3418,6 +3445,16 @@ Mat::InelasticDefgradTransvIsotropElastViscoplast::constitutive_update(
   // without calling this function)
   is_plastic_gp_[gp_] = false;
 
+  if (local_timint_analysis_.has_value() && local_timint_analysis_->track_quantities())
+  {
+    // incrementation done only once for the first Gauss point
+    if (gp_ == 0) local_timint_analysis_->increment_timestep_or_global_iter();
+    if (adaptive_estimate_interp_manager_.has_value())
+      local_timint_analysis_->set_aei_starting_point(
+          gp_, adaptive_estimate_interp_manager_->starting_point(gp_));
+  }
+
+
   // set predictor: assume purely elastic behavior in this time step
   Core::LinAlg::Matrix<3, 3> iFinM_pred(Core::LinAlg::Initialization::zero);
   iFinM_pred.update(1.0, time_step_quantities_.last_plastic_defgrad_inverse[gp_], 0.0);
@@ -3475,6 +3512,25 @@ void Mat::InelasticDefgradTransvIsotropElastViscoplast::update()
     if (is_plastic_gp_[gp] && adaptive_estimate_interp_manager_.has_value())
     {
       update_aei_starting_point(gp);
+
+      if (local_timint_analysis_.has_value())
+      {
+        local_timint_analysis_->increment_aei_starting_point_determination_time(
+            gp, get_converged_computation_time("AEI Starting point determination",
+                    parameter()->local_timint_analysis_params().rel_tol_computation_time,
+                    [this, gp]() { update_aei_starting_point(gp); }));
+
+        local_timint_analysis_->set_aei_interp_point_equiv_stress_history(gp,
+            adaptive_estimate_interp_manager_.value(), get_input_equiv_stress_starting_point(gp));
+      }
+    }
+
+    if (local_timint_analysis_.has_value())
+    {
+      // the order of operations is important for the analysis framework of local time
+      // integration: we need to first write out all Gauss point tables, than write the overall
+      // table, and only then reset each Gauss point individually
+      local_timint_analysis_->update_gp_totals_and_write_gp_tables(gp);
     }
 
     // update history variables for the next time step
@@ -3487,6 +3543,12 @@ void Mat::InelasticDefgradTransvIsotropElastViscoplast::update()
       viscoplastic_laws_at_gp_[gp]->update();
     }
   }
+
+  if (local_timint_analysis_.has_value())
+  {
+    local_timint_analysis_->write_overall_timestep_table_to_csv();
+    for (unsigned int gp = 0; gp < num_gp_; ++gp) local_timint_analysis_->reset(gp);
+  };
 }
 
 
@@ -4004,6 +4066,12 @@ Mat::InelasticDefgradTransvIsotropElastViscoplast::viscoplastic_correction(
       // update Local Newton quantities
       local_newton_manager_.update_after_local_newton(gp_);
 
+
+      if (local_timint_analysis_.has_value() && local_timint_analysis_->track_quantities())
+      {
+        local_timint_analysis_->increment_num_lnl_iters(gp_, local_newton_manager_.iter());
+      }
+
       // update substep
       if (sol)
       {
@@ -4043,6 +4111,16 @@ Mat::InelasticDefgradTransvIsotropElastViscoplast::viscoplastic_correction(
     FOUR_C_ASSERT(sol, "{}",
         get_error_warning_info(std::format(
             "There was an (uncaught) error within the local Newton without substepping!")));
+
+    if (local_timint_analysis_.has_value() && local_timint_analysis_->track_quantities())
+      local_timint_analysis_->increment_num_lnl_iters(gp_, local_newton_manager_.iter());
+
+    if (err_status != ViscoplastUtils::ErrorType::no_errors)
+    {
+      FOUR_C_THROW("{}", get_error_warning_info(std::format(
+                             "There was an error within the local Newton! Error status: {}",
+                             EnumTools::enum_name(err_status))));
+    }
 
     // update Local Newton quantities and reset iteration counter
     local_newton_manager_.update_after_local_newton(gp_);
@@ -4122,6 +4200,24 @@ Mat::InelasticDefgradTransvIsotropElastViscoplast::local_newton_loop(
       residual = evaluate_local_newton_residual(
           local_integration_input, local_newton_manager_.sol(), err_status);
 
+      if (err_status != ViscoplastUtils::ErrorType::no_errors &&
+          local_timint_analysis_.has_value() && local_timint_analysis_->track_quantities())
+      {
+        local_timint_analysis_->append_lnl_tracking_data(
+            gp_, {.local_iter = local_newton_manager_.iter(),
+                     .error_status = err_status,
+                     .is_converged = false,
+                     .current_interpolation_point =
+                         adaptive_estimate_interp_manager_.has_value()
+                             ? std::make_optional(
+                                   adaptive_estimate_interp_manager_->current_interp_point(gp_))
+                             : std::nullopt,
+                     .equiv_stress = state_quantities_.curr_equiv_stress,
+                     .plastic_strain = local_newton_manager_.sol()(9),
+                     .plastic_strain_increment = state_quantities_.curr_equiv_plastic_strain_rate *
+                                                 local_integration_input.step});
+      }
+
       eval_action = manage_evaluation(err_status, local_integration_input);
       switch (eval_action)
       {
@@ -4155,6 +4251,24 @@ Mat::InelasticDefgradTransvIsotropElastViscoplast::local_newton_loop(
     // exit in case of convergence
     if (local_newton_manager_.is_local_newton_converged())
     {
+      if (local_timint_analysis_.has_value() && local_timint_analysis_->track_quantities())
+      {
+        local_timint_analysis_->append_lnl_tracking_data(
+            gp_, {.local_iter = local_newton_manager_.iter(),
+                     .error_status = err_status,
+                     .residual_norm = local_newton_manager_.convergence_quantities().residual_norm,
+                     .is_converged = true,
+                     .current_interpolation_point =
+                         adaptive_estimate_interp_manager_.has_value()
+                             ? std::make_optional(
+                                   adaptive_estimate_interp_manager_->current_interp_point(gp_))
+                             : std::nullopt,
+                     .equiv_stress = state_quantities_.curr_equiv_stress,
+                     .plastic_strain = local_newton_manager_.sol()(9),
+                     .plastic_strain_increment = state_quantities_.curr_equiv_plastic_strain_rate *
+                                                 local_integration_input.step});
+      }
+
       return local_newton_manager_.sol();
     }
 
@@ -4170,11 +4284,47 @@ Mat::InelasticDefgradTransvIsotropElastViscoplast::local_newton_loop(
       // for a smaller substep size; hence, we return here with the empty solution vector
       if (parameter()->use_local_substepping())
       {
+        local_timint_analysis_->append_lnl_tracking_data(
+            gp_, {.local_iter = local_newton_manager_.iter(),
+                     .error_status = err_status,
+                     .residual_norm = local_newton_manager_.convergence_quantities().residual_norm,
+                     .is_converged = false,
+                     .current_interpolation_point =
+                         adaptive_estimate_interp_manager_.has_value()
+                             ? std::make_optional(
+                                   adaptive_estimate_interp_manager_->current_interp_point(gp_))
+                             : std::nullopt,
+                     .equiv_stress = state_quantities_.curr_equiv_stress,
+                     .plastic_strain = local_newton_manager_.sol()(9),
+                     .plastic_strain_increment = state_quantities_.curr_equiv_plastic_strain_rate *
+                                                 local_integration_input.step});
+
+
         return std::nullopt;
       }
       // for one-step processes, we account for the set divergence continuation strategy
       else
       {
+        if (local_timint_analysis_.has_value() && local_timint_analysis_->track_quantities())
+        {
+          local_timint_analysis_->append_lnl_tracking_data(gp_,
+              {.local_iter = local_newton_manager_.iter(),
+                  .error_status = err_status,
+                  .residual_norm = local_newton_manager_.convergence_quantities().residual_norm,
+                  .is_converged = false,
+                  .current_interpolation_point =
+                      adaptive_estimate_interp_manager_.has_value()
+                          ? std::make_optional(
+                                adaptive_estimate_interp_manager_->current_interp_point(gp_))
+                          : std::nullopt,
+                  .equiv_stress = state_quantities_.curr_equiv_stress,
+
+                  .plastic_strain = local_newton_manager_.sol()(9),
+                  .plastic_strain_increment = state_quantities_.curr_equiv_plastic_strain_rate *
+                                              local_integration_input.step});
+        }
+
+
         verify_local_newton_exit(err_status);
         return local_newton_manager_.sol();
       }
@@ -4187,6 +4337,25 @@ Mat::InelasticDefgradTransvIsotropElastViscoplast::local_newton_loop(
         // error management routine after the 'stuck' verification
         err_status = InelasticDefgradTransvIsotropElastViscoplastUtils::ErrorType::
             no_convergence_local_newton;
+
+        if (local_timint_analysis_.has_value() && local_timint_analysis_->track_quantities())
+        {
+          local_timint_analysis_->append_lnl_tracking_data(gp_,
+              {.local_iter = local_newton_manager_.iter(),
+                  .error_status = err_status,
+                  .residual_norm = local_newton_manager_.convergence_quantities().residual_norm,
+                  .is_converged = false,
+                  .current_interpolation_point =
+                      adaptive_estimate_interp_manager_.has_value()
+                          ? std::make_optional(
+                                adaptive_estimate_interp_manager_->current_interp_point(gp_))
+                          : std::nullopt,
+                  .equiv_stress = state_quantities_.curr_equiv_stress,
+                  .plastic_strain = local_newton_manager_.sol()(9),
+                  .plastic_strain_increment = state_quantities_.curr_equiv_plastic_strain_rate *
+                                              local_integration_input.step});
+        }
+
         eval_action = manage_evaluation(err_status, local_integration_input);
         switch (eval_action)
         {
@@ -4222,6 +4391,25 @@ Mat::InelasticDefgradTransvIsotropElastViscoplast::local_newton_loop(
     // evaluate Jacobian
     jacMat = evaluate_local_newton_jacobian(local_integration_input, local_newton_manager_.sol(),
         err_status, ViscoplastUtils::StateQuantityDerivEvalType::local_newton_jacobian);
+
+    if (err_status != ViscoplastUtils::ErrorType::no_errors && local_timint_analysis_.has_value() &&
+        local_timint_analysis_->track_quantities())
+    {
+      local_timint_analysis_->append_lnl_tracking_data(gp_,
+          {.local_iter = local_newton_manager_.iter(),
+              .error_status = err_status,
+              .residual_norm = local_newton_manager_.convergence_quantities().residual_norm,
+              .is_converged = false,
+              .current_interpolation_point =
+                  adaptive_estimate_interp_manager_.has_value()
+                      ? std::make_optional(
+                            adaptive_estimate_interp_manager_->current_interp_point(gp_))
+                      : std::nullopt,
+              .equiv_stress = state_quantities_.curr_equiv_stress,
+              .plastic_strain = local_newton_manager_.sol()(9),
+              .plastic_strain_increment =
+                  state_quantities_.curr_equiv_plastic_strain_rate * local_integration_input.step});
+    }
 
     // error management after Jacobian evaluation
     eval_action = manage_evaluation(err_status, local_integration_input);
@@ -4260,6 +4448,27 @@ Mat::InelasticDefgradTransvIsotropElastViscoplast::local_newton_loop(
     if (!successful_solve)
     {
       err_status = ViscoplastUtils::ErrorType::failed_solution_linear_system_lnl;
+
+
+      if (local_timint_analysis_.has_value() && local_timint_analysis_->track_quantities())
+      {
+        local_timint_analysis_->append_lnl_tracking_data(
+            gp_, {.local_iter = local_newton_manager_.iter(),
+                     .error_status = err_status,
+                     .residual_norm = local_newton_manager_.convergence_quantities().residual_norm,
+                     .is_converged = false,
+                     .current_interpolation_point =
+                         adaptive_estimate_interp_manager_.has_value()
+                             ? std::make_optional(
+                                   adaptive_estimate_interp_manager_->current_interp_point(gp_))
+                             : std::nullopt,
+                     .equiv_stress = state_quantities_.curr_equiv_stress,
+                     .plastic_strain = local_newton_manager_.sol()(9),
+                     .plastic_strain_increment = state_quantities_.curr_equiv_plastic_strain_rate *
+                                                 local_integration_input.step});
+      }
+
+
       // error management after linear system solution
       eval_action = manage_evaluation(err_status, local_integration_input);
       switch (eval_action)
@@ -4290,6 +4499,25 @@ Mat::InelasticDefgradTransvIsotropElastViscoplast::local_newton_loop(
                         EnumTools::enum_name(eval_action), EnumTools::enum_name(err_status))));
         }
       }
+    }
+
+    if (local_timint_analysis_.has_value() && local_timint_analysis_->track_quantities())
+    {
+      local_timint_analysis_->append_lnl_tracking_data(gp_,
+          {.local_iter = local_newton_manager_.iter(),
+              .error_status = err_status,
+              .residual_norm = local_newton_manager_.convergence_quantities().residual_norm,
+              .increment_norm = local_newton_manager_.convergence_quantities().increment_norm,
+              .is_converged = false,
+              .current_interpolation_point =
+                  adaptive_estimate_interp_manager_.has_value()
+                      ? std::make_optional(
+                            adaptive_estimate_interp_manager_->current_interp_point(gp_))
+                      : std::nullopt,
+              .equiv_stress = state_quantities_.curr_equiv_stress,
+              .plastic_strain = local_newton_manager_.sol()(9),
+              .plastic_strain_increment =
+                  state_quantities_.curr_equiv_plastic_strain_rate * local_integration_input.step});
     }
 
     if (line_search_)
@@ -4798,6 +5026,12 @@ Mat::InelasticDefgradTransvIsotropElastViscoplast::manage_evaluation(
     // default strategy: re-estimation (for both one-step and substepping integration)
     if (adaptive_estimate_interp_manager_.has_value())
     {
+      if (local_timint_analysis_.has_value() && adaptive_estimate_interp_manager_.has_value() &&
+          local_timint_analysis_->track_quantities())
+        local_timint_analysis_->increment_aei_num_reestimations(
+            gp_, adaptive_estimate_interp_manager_->num_reestimations());
+
+
       // determine updated estimate
       std::optional<Core::LinAlg::Matrix<10, 1>> updated_estimate =
           reestimate_to_restart_local_newton(local_integration_input);
@@ -5066,8 +5300,18 @@ Mat::InelasticDefgradTransvIsotropElastViscoplast::determine_local_newton_init_e
       // construct plastic predictor; return empty if this has not succeeded
       if (not construct_plastic_predictor(local_integration_input))
       {
+        if (local_timint_analysis_.has_value() && adaptive_estimate_interp_manager_.has_value() &&
+            local_timint_analysis_->track_quantities())
+          local_timint_analysis_->increment_aei_num_plastic_pred_construct_iters(
+              gp_, adaptive_estimate_interp_manager_->num_plastic_pred_construct_iters());
+
+
         return std::nullopt;
       }
+      if (local_timint_analysis_.has_value() && adaptive_estimate_interp_manager_.has_value() &&
+          local_timint_analysis_->track_quantities())
+        local_timint_analysis_->increment_aei_num_plastic_pred_construct_iters(
+            gp_, adaptive_estimate_interp_manager_->num_plastic_pred_construct_iters());
     }
 
     // interpolate initial estimate
@@ -5365,6 +5609,16 @@ Mat::InelasticDefgradTransvIsotropElastViscoplast::interpolate_estimate(
   {
     adaptive_estimate_interp_manager_->increment_num_estimate_interp_iters();
 
+    if (local_timint_analysis_.has_value() && adaptive_estimate_interp_manager_.has_value() &&
+        local_timint_analysis_->track_quantities())
+    {
+      local_timint_analysis_->append_estimate_interp_tracking_data(gp_,
+          {.current_interp_point = adaptive_estimate_interp_manager_->current_interp_point(gp_),
+              .lower_interp_bound = adaptive_estimate_interp_manager_->lower_interp_bound(gp_),
+              .upper_interp_bound = adaptive_estimate_interp_manager_->upper_interp_bound(gp_),
+              .local_iter = local_newton_manager_.iter()});
+    }
+
     // check whether estimate interpolation is still possible
     if (not adaptive_estimate_interp_manager_->is_estimate_interp_possible())
     {
@@ -5476,7 +5730,14 @@ Mat::InelasticDefgradTransvIsotropElastViscoplast::interpolate_estimate(
         verify_estimate_candidate(local_integration_input, interp_iFin, interp_plastic_strain);
     if (err_status == ViscoplastUtils::ErrorType::no_errors)
     {
+      if (local_timint_analysis_.has_value() && adaptive_estimate_interp_manager_.has_value() &&
+          local_timint_analysis_->track_quantities())
+      {
+        local_timint_analysis_->increment_aei_num_interp_iters(
+            gp_, adaptive_estimate_interp_manager_->num_estimate_interp_iters());
+      }
       // reset dedicated counter and return solution
+
       adaptive_estimate_interp_manager_->reset_num_estimate_interp_iters();
       return wrap_unknowns(interp_iFin, interp_plastic_strain);
     }
@@ -5617,6 +5878,16 @@ Mat::InelasticDefgradTransvIsotropElastViscoplast::reestimate_to_restart_local_n
       local_integration_input, interp_iFin, interp_plastic_strain.value());
   if (err_status == InelasticDefgradTransvIsotropElastViscoplastUtils::ErrorType::no_errors)
   {
+    if (local_timint_analysis_.has_value() && adaptive_estimate_interp_manager_.has_value() &&
+        local_timint_analysis_->track_quantities())
+    {
+      local_timint_analysis_->append_estimate_interp_tracking_data(gp_,
+          {.current_interp_point = adaptive_estimate_interp_manager_->current_interp_point(gp_),
+              .lower_interp_bound = adaptive_estimate_interp_manager_->lower_interp_bound(gp_),
+              .upper_interp_bound = adaptive_estimate_interp_manager_->upper_interp_bound(gp_),
+              .local_iter = local_newton_manager_.iter()});
+    }
+
     return wrap_unknowns(interp_iFin, interp_plastic_strain.value());
   }
   else
@@ -5751,6 +6022,30 @@ void Mat::InelasticDefgradTransvIsotropElastViscoplast::reinstate_overall_state(
     FOUR_C_ASSERT_ALWAYS(overall_state.aei_manager_state,
         "There is an AEI manager, but the incoming state does not contain anything to set it!");
     adaptive_estimate_interp_manager_->reinstate_state(overall_state.aei_manager_state.value());
+  }
+}
+
+/*--------------------------------------------------------------------*
+ *--------------------------------------------------------------------*/
+void Mat::InelasticDefgradTransvIsotropElastViscoplast::init_local_timint_analysis()
+{
+  FOUR_C_ASSERT_ALWAYS(!parameter()->use_local_substepping(),
+      "Analysis of local time integration not yet enabled / tested for local substepping");
+
+  // determine whether the element ids match
+  if (static_cast<int>(ele_gid_) != parameter()->local_timint_analysis_params().ele_gid) return;
+
+  // only proceed on the rank that owns this element
+  const auto discretization = Global::Problem::instance()->get_dis("structure");
+  FOUR_C_ASSERT_ALWAYS(discretization != nullptr, "Structure discretization not found.");
+
+  if (discretization->element_row_map()->lid(static_cast<int>(ele_gid_)) < 0) return;
+
+  // initialize analysis framework if enabled by the user exactly once, on the owning rank of the
+  // element!
+  if (!local_timint_analysis_.has_value())
+  {
+    local_timint_analysis_.emplace(parameter()->use_adaptive_estimate_interpolation(), num_gp_);
   }
 }
 
