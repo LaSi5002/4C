@@ -428,6 +428,19 @@ namespace Mat
         return adaptive_estimate_interpolation_params_;
       }
 
+      //! analyze local time integration using the implemented analysis framework
+      [[nodiscard]] bool analyze_local_timint() const
+      {
+        return local_timint_analysis_params_.analyze_local_timint;
+      };
+
+      //! parameters for analyzing local time integration
+      [[nodiscard]] InelasticDefgradTransvIsotropElastViscoplastUtils::LocalTimIntAnalysisParams
+      local_timint_analysis_params() const
+      {
+        return local_timint_analysis_params_;
+      }
+
      private:
       //! ID of the viscoplasticity law
       const int viscoplastic_law_id_;
@@ -486,6 +499,10 @@ namespace Mat
       //! Adaptive Estimate Interpolation parameters
       const InelasticDefgradTransvIsotropElastViscoplastUtils::AdaptiveEstimateInterpolation::
           AEIParams adaptive_estimate_interpolation_params_;
+
+      //! parameters for analyzing local time integration
+      const InelasticDefgradTransvIsotropElastViscoplastUtils::LocalTimIntAnalysisParams
+          local_timint_analysis_params_;
     };
   }  // namespace PAR
 
@@ -1513,6 +1530,12 @@ namespace Mat
         std::vector<std::shared_ptr<Mat::Elastic::CoupTransverselyIsotropic>> pot_sum_el_transv_iso,
         const double thermal_expansion_coefficient, const double ref_temperature);
 
+    //! destructor as a helper to write csv tables at the last timestep
+    ~InelasticDefgradTransvIsotropElastViscoplast() override
+    {
+      if (local_timint_analysis_) update();
+    }
+
     [[nodiscard]] Core::Materials::MaterialType material_type() const override
     {
       return Core::Materials::mfi_transv_isotrop_elast_viscoplast;
@@ -2221,6 +2244,95 @@ namespace Mat
     [[nodiscard]] InelasticDefgradTransvIsotropElastViscoplastUtils::AdaptiveEstimateInterpolation::
         InputEquivStressStartingPoint
         get_input_equiv_stress_starting_point(unsigned int gp) const;
+
+    //! initialize the analysis framework local time integration  on the owner rank of the specified
+    //! global element, if this was not already done
+    //! --> uses the saved global element id ele_gid_, and already resizes the local integration
+    //! analysis object with the saved number of Gauss points
+    void init_local_timint_analysis();
+
+    /// benchmarking procedure: runs a specific function in a loop until the
+    /// computation time converges based on a specified relative tolerance
+    template <typename Func, typename... Args>
+    double get_converged_computation_time(
+        std::string func_descr, const double relative_tol, Func&& func)
+    {
+      // disable quantity tracking of the local timint analysis
+      local_timint_analysis_->set_track_quantities(false);
+
+      // initialize function timer
+      Teuchos::Time func_timer{func_descr, false};
+
+      // average computation time (current iteration)
+      double avg_time = 0.0;
+
+      // average computation time (previous iteration)
+      double prev_avg_time = 0.0;
+
+      // number of performed iterations / repetitions
+      unsigned int num_of_required_iters = 0;
+
+      // minimum and maximum numbers of iterations
+      constexpr int warmup_iters = 3;    // number of warm-up iterations
+      constexpr int max_iters = 100000;  // safety cap
+
+      // start timer
+      func_timer.start(true);
+
+      // loop over iterations
+      while (true)
+      {
+        // increment iterations and check safety cap
+        ++num_of_required_iters;
+        FOUR_C_ASSERT_ALWAYS(num_of_required_iters < max_iters,
+            "Maximum number of repetitions {} was reached without a converged computation time for "
+            "the function [{}]",
+            max_iters, func_descr);
+
+        // reset timer upon reaching minimum number of iterations (warm-up
+        // iterations)
+        if (num_of_required_iters == warmup_iters)
+        {
+          func_timer.reset();
+          continue;
+        }
+
+        // run function to be timed
+        func();
+
+        // if this is not a warm-up iteration anymore, we calculate
+        // relative change and check for convergence
+        if (num_of_required_iters > warmup_iters)
+        {
+          // get current elapsed time
+          const double t = func_timer.totalElapsedTime(true);
+
+          // running average
+          avg_time = t / (num_of_required_iters - warmup_iters);
+
+          // check for convergence based on the relative tolerance
+          const double rel_change = std::abs(avg_time - prev_avg_time) / avg_time;
+
+
+          // if convergence is reached: stop the timer and break out of the loop
+          if (rel_change < relative_tol)
+          {
+            func_timer.stop();
+            break;
+          }
+
+          // set previous times for the next iteration
+          prev_avg_time = avg_time;
+        }
+      }
+
+      // re-enable quantity tracking of the local timint analysis
+      local_timint_analysis_->set_track_quantities(true);
+
+
+      // return average time
+      return avg_time;
+    }
   };
 }  // namespace Mat
 
