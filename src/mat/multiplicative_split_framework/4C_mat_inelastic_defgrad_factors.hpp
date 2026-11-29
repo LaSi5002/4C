@@ -1697,6 +1697,21 @@ namespace Mat
     //! reinstate overall state
     void reinstate_overall_state(const OverallState& overall_state);
 
+
+    /*!
+     * @brief Calculate the Holzapfel gamma and delta values of the isotropic elastic material
+     * components
+     * @param[in] CeM elastic right Cauchy_Green deformation tensor \f$ \boldsymbol{C}_\text{e}
+     * \f$ in matrix form
+     * @param[out] gamma stress factors for the isotropic elasticity case, as derived in
+     *                   Holzapfel - Nonlinear Solid Mechanics(2000)
+     * @param[out] delta constitutive tensor factors for the isotropic elasticity case, as derived
+     *                   in Holzapfel - Nonlinear Solid Mechanics(2000)
+     */
+    void calculate_gamma_delta(const Core::LinAlg::Matrix<3, 3>& CeM,
+        Core::LinAlg::Matrix<3, 1>& gamma, Core::LinAlg::Matrix<8, 1>& delta) const;
+
+
    private:
     //! constant material-related tensors (isotropic: constant tensors
     //! such
@@ -1780,18 +1795,6 @@ namespace Mat
             AEIManager>
         adaptive_estimate_interp_manager_;
 
-    /*!
-     * @brief Calculate the Holzapfel gamma and delta values of the isotropic elastic material
-     * components
-     * @param[in] CeM elastic right Cauchy_Green deformation tensor \f$ \boldsymbol{C}_\text{e}
-     * \f$ in matrix form
-     * @param[out] gamma stress factors for the isotropic elasticity case, as derived in
-     *                   Holzapfel - Nonlinear Solid Mechanics(2000)
-     * @param[out] delta constitutive tensor factors for the isotropic elasticity case, as derived
-     *                   in Holzapfel - Nonlinear Solid Mechanics(2000)
-     */
-    void calculate_gamma_delta(const Core::LinAlg::Matrix<3, 3>& CeM,
-        Core::LinAlg::Matrix<3, 1>& gamma, Core::LinAlg::Matrix<8, 1>& delta) const;
 
     /*!
      * @brief Check if the elastic predictor provides the solution for the current time step,
