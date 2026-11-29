@@ -441,6 +441,12 @@ namespace Mat
         return out;
       };
 
+      //! clone
+      [[nodiscard]] std::unique_ptr<LocalSubsteppingUtils> clone() const
+      {
+        return std::make_unique<LocalSubsteppingUtils>(*this);
+      }
+
      private:
       //! current time parameter ranging from 0 to the problem time step \f$ \Delta t \f$
       double t_;
@@ -900,6 +906,42 @@ namespace Mat
       /// getter for Local Newton parameters
       [[nodiscard]] LocalNewtonParams params() const { return params_; }
 
+
+      /// struct: state object used for saving and reinstating the state in repeated computations
+      struct State
+      {
+        //! current local iteration
+        unsigned int iter;
+
+        //! total number of local iterations for the current timestep; vector of Gauss point values
+        std::vector<unsigned int> curr_num_iters;
+
+        //! solution vector in the current iteration \f$ \boldsymbol{s}^{(l)} \f$ (used at the
+        //! currently considered Gauss point)
+        Core::LinAlg::Matrix<10, 1> sol;
+
+        //! quantities used for convergence checks
+        LocalNewtonConvQuantities convergence_quantities;
+      };
+
+      //! get state object
+      [[nodiscard]] State get_state() const
+      {
+        return {.iter = iter_,
+            .curr_num_iters = curr_num_iters_,
+            .sol = sol_,
+            .convergence_quantities = convergence_quantities_};
+      }
+
+      //! reinstate state
+      void reinstate_state(const State& state)
+      {
+        iter_ = state.iter;
+        curr_num_iters_ = state.curr_num_iters;
+        sol_ = state.sol;
+        convergence_quantities_ = state.convergence_quantities;
+      }
+
       /// getter for local iteration count
       [[nodiscard]] unsigned int iter() const { return iter_; }
 
@@ -1326,6 +1368,52 @@ namespace Mat
          */
         void update_plastic_predictor_after_construction_algo(double plastic_pred_loc);
 
+        struct PredictorInterpolatorState
+        {
+          //! elastic predictor: elastic eigenvalues \f$ \lambda_{\mathrm{elast}, i} \f$
+          Core::LinAlg::Matrix<3, 3> eigenval_elast_pred;
+          //! plastic predictor: elastic eigenvalues \f$ \lambda_{\mathrm{plast}, i} \f$
+          Core::LinAlg::Matrix<3, 3> eigenval_plast_pred;
+          //! elastic predictor: elastic eigenvector rotation matrix \f$ \mathbf{Q}_{\mathrm{elast}}
+          //! \f$
+          Core::LinAlg::Matrix<3, 3> eigenvect_rot_elast_pred;
+          //! plastic predictor: relative elastic eigenvector quaternion \f$
+          //! \mathbf{q}_{\mathbf{Q}_{\mathrm{plast,rel}}} \f$  associated with \f$
+          //! \mathbf{Q}_{\mathrm{plast,rel}} =  \mathbf{Q}_{\mathrm{elast}}^{T}
+          //! \mathbf{Q}_{\mathrm{plast}}
+          //! \f$
+          Core::LinAlg::Matrix<4, 1> rel_eigenvect_rot_plast_pred;
+          //! elastic predictor: elastic rotation matrix \f$ \mathbf{R}_{\mathrm{elast}} \f$
+          Core::LinAlg::Matrix<3, 3> rot_elast_pred;
+          //! plastic predictor: relative elastic rotation quaternion \f$
+          //! \mathbf{q}_{\mathbf{R}_{\mathrm{plast,rel}}}
+          //! \f$ associated with \f$ \mathbf{R}_{\mathrm{plast,rel}} =
+          //! \mathbf{R}_{\mathrm{elast}}^{T} \mathbf{R}_{\mathrm{plast}}\f$
+          Core::LinAlg::Matrix<4, 1> rel_rot_plast_pred;
+        };
+
+        //! get state object
+        [[nodiscard]] PredictorInterpolatorState get_state() const
+        {
+          return {.eigenval_elast_pred = eigenval_elast_pred_,
+              .eigenval_plast_pred = eigenval_plast_pred_,
+              .eigenvect_rot_elast_pred = eigenvect_rot_elast_pred_,
+              .rel_eigenvect_rot_plast_pred = rel_eigenvect_rot_plast_pred_,
+              .rot_elast_pred = rot_elast_pred_,
+              .rel_rot_plast_pred = rel_rot_plast_pred_};
+        }
+
+        //! reinstate state
+        void reinstate_state(const PredictorInterpolatorState& state)
+        {
+          eigenval_elast_pred_ = state.eigenval_elast_pred;
+          eigenval_plast_pred_ = state.eigenval_plast_pred;
+          eigenvect_rot_elast_pred_ = state.eigenvect_rot_elast_pred;
+          rel_eigenvect_rot_plast_pred_ = state.rel_eigenvect_rot_plast_pred;
+          rot_elast_pred_ = state.rot_elast_pred;
+          rel_rot_plast_pred_ = state.rel_rot_plast_pred;
+        }
+
        private:
         /*!
          * @brief Interpolates eigenvalues and rotational contributions based on the stored
@@ -1492,6 +1580,12 @@ namespace Mat
               num_plastic_pred_construct_iters_ <= params_.plastic_predictor_construction.max_iter);
         };
 
+        //! getter for the current number of plastic predictor construction iterations
+        [[nodiscard]] int num_plastic_pred_construct_iters() const
+        {
+          return num_plastic_pred_construct_iters_;
+        }
+
         /*!
          * @brief Verify whether estimate interpolation is still possible, based on the set maximum
          * number of interpolation iterations
@@ -1502,6 +1596,9 @@ namespace Mat
           return (num_estimate_interp_iters_ <= params_.estimate_interpolation.max_iter);
         };
 
+        //! getter for the current number of estimate interpolation iterations
+        [[nodiscard]] int num_estimate_interp_iters() const { return num_estimate_interp_iters_; }
+
         /*!
          * @brief Verify whether re-estimations are still possible, based on the
          * set maximum number of re-estimations
@@ -1511,6 +1608,9 @@ namespace Mat
         {
           return (num_reestimations_ <= params_.reestimation.max_num_reestimations);
         };
+
+        //! getter for the current number of re-estimations
+        [[nodiscard]] int num_reestimations() const { return num_reestimations_; }
 
         /*!
          * @brief Reset tasks and construction of the preliminary plastic
@@ -1636,6 +1736,61 @@ namespace Mat
 
         //! increment number of plastic predictor construction iterations
         void increment_num_plastic_pred_construct_iters() { ++num_plastic_pred_construct_iters_; }
+
+        /// struct: state object used for saving and reinstating the state in repeated computations
+        struct AEIManagerState
+        {
+          //! current number of plastic predictor construction iterations
+          int num_plastic_pred_construct_iters;
+
+          //! current number of estimation interpolation iterations
+          int num_estimate_interp_iters;
+
+          //! current number of re-estimations
+          int num_reestimations;
+
+          //! interpolation point container states
+          std::vector<InterpolationPointContainer> interpolation_point_containers;
+
+          // predictor interpolator states
+          std::vector<PredictorInterpolator::PredictorInterpolatorState>
+              predictor_interpolator_states;
+        };
+
+
+        //! get state object
+        [[nodiscard]] AEIManagerState get_state() const
+        {
+          return {.num_plastic_pred_construct_iters = num_plastic_pred_construct_iters_,
+              .num_estimate_interp_iters = num_estimate_interp_iters_,
+              .num_reestimations = num_reestimations_,
+              .interpolation_point_containers = interpolation_point_containers_,
+              .predictor_interpolator_states = [&]
+              {
+                std::vector<PredictorInterpolator::PredictorInterpolatorState> states;
+                states.reserve(predictor_interpolators_.size());
+
+                for (const auto& predictor_interpolator : predictor_interpolators_)
+                {
+                  states.push_back(predictor_interpolator.get_state());
+                }
+
+                return states;
+              }()};
+        };
+
+        //! reinstate state
+        void reinstate_state(const AEIManagerState& state)
+        {
+          num_plastic_pred_construct_iters_ = state.num_plastic_pred_construct_iters;
+          num_estimate_interp_iters_ = state.num_estimate_interp_iters;
+          num_reestimations_ = state.num_reestimations;
+          interpolation_point_containers_ = state.interpolation_point_containers;
+          for (unsigned int gp = 0; gp < predictor_interpolators_.size(); ++gp)
+          {
+            predictor_interpolators_[gp].reinstate_state(state.predictor_interpolator_states[gp]);
+          }
+        }
 
        private:
         //! Adaptive Estimate Interpolation parameters
