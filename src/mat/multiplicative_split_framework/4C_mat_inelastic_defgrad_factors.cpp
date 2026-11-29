@@ -5719,4 +5719,39 @@ Mat::InelasticDefgradTransvIsotropElastViscoplast::get_input_equiv_stress_starti
       .equiv_stress_elast_pred = state_quantities_elast_pred.curr_equiv_stress,
       .equiv_stress_plast_pred = state_quantities_plast_pred.curr_equiv_stress};
 }
+
+/*--------------------------------------------------------------------*
+ *--------------------------------------------------------------------*/
+Mat::InelasticDefgradTransvIsotropElastViscoplast::OverallState
+Mat::InelasticDefgradTransvIsotropElastViscoplast::save_overall_state() const
+{
+  return {.time_step_quantities = time_step_quantities_,
+      .state_quantities = state_quantities_,
+      .state_quantity_derivatives = state_quantity_derivatives_,
+      .local_substepping_utils = local_substepping_utils_,
+      .local_newton_manager_state = local_newton_manager_.get_state(),
+      .aei_manager_state = adaptive_estimate_interp_manager_
+                               ? std::make_optional<AEI::AEIManager::AEIManagerState>(
+                                     adaptive_estimate_interp_manager_->get_state())
+                               : std::nullopt};
+}
+
+/*--------------------------------------------------------------------*
+ *--------------------------------------------------------------------*/
+void Mat::InelasticDefgradTransvIsotropElastViscoplast::reinstate_overall_state(
+    const InelasticDefgradTransvIsotropElastViscoplast::OverallState& overall_state)
+{
+  time_step_quantities_ = overall_state.time_step_quantities;
+  state_quantities_ = overall_state.state_quantities;
+  state_quantity_derivatives_ = overall_state.state_quantity_derivatives;
+  local_substepping_utils_ = overall_state.local_substepping_utils;
+  local_newton_manager_.reinstate_state(overall_state.local_newton_manager_state);
+  if (adaptive_estimate_interp_manager_)
+  {
+    FOUR_C_ASSERT_ALWAYS(overall_state.aei_manager_state,
+        "There is an AEI manager, but the incoming state does not contain anything to set it!");
+    adaptive_estimate_interp_manager_->reinstate_state(overall_state.aei_manager_state.value());
+  }
+}
+
 FOUR_C_NAMESPACE_CLOSE

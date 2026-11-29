@@ -1641,6 +1641,46 @@ namespace Mat
     //! return the fiber direction of transverse isotropy for the considered element
     Core::LinAlg::Matrix<3, 1> get_fiber_direction() { return m_; }
 
+    //! state object: useful for saving and reinstating state, to be able to repeat the same method
+    //! over and over again during benchmarking (tracker object for the overall state including the
+    //! other utilities as the managers of the different procedures
+    struct OverallState
+    {
+      //! current time step quantities
+      Mat::InelasticDefgradTransvIsotropElastViscoplastUtils::TimeStepQuantities
+          time_step_quantities;
+
+      //! current state quantities
+      Mat::InelasticDefgradTransvIsotropElastViscoplastUtils::StateQuantities state_quantities;
+
+      //! current state quantity derivatives
+      Mat::InelasticDefgradTransvIsotropElastViscoplastUtils::StateQuantityDerivatives
+          state_quantity_derivatives;
+
+      //! local substepping utilities
+      Mat::InelasticDefgradTransvIsotropElastViscoplastUtils::LocalSubsteppingUtils
+          local_substepping_utils;
+
+      //! Local Newton manager state
+      Mat::InelasticDefgradTransvIsotropElastViscoplastUtils::LocalNewtonManager::State
+          local_newton_manager_state;
+
+      //! AEI manager state
+      std::optional<Mat::InelasticDefgradTransvIsotropElastViscoplastUtils::
+              AdaptiveEstimateInterpolation::AEIManager::AEIManagerState>
+          aei_manager_state;
+    };
+
+    //! analysis framework for the local time integration if enabled by the user
+    std::optional<InelasticDefgradTransvIsotropElastViscoplastUtils::LocalTimIntAnalysis>
+        local_timint_analysis_;
+
+    //! save overall state recursively
+    [[nodiscard]] OverallState save_overall_state() const;
+
+    //! reinstate overall state
+    void reinstate_overall_state(const OverallState& overall_state);
+
    private:
     //! constant material-related tensors (isotropic: constant tensors
     //! such
