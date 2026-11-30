@@ -505,14 +505,14 @@ strain); this is optional, and only returned if the computation was successful
   /// given \p yield_surface_point; we use simple bisection, starting at \p
   /// increment_upper_bound which will also serve as an upper bound for the bisection
   Core::LinAlg::Matrix<3, 3> get_deformation_gradient_init_plastic_flow(
-      const YieldSurfacePoint yield_surface_point, double increment_upper_bound = 1.0)
+      const YieldSurfacePoint yield_surface_point, double increment_upper_bound = 1.0,
+      const ViscoplasticMaterialSetup& material_setup = {})
   {
     FOUR_C_ASSERT_ALWAYS(increment_upper_bound > 0.0,
         "You should provide an upper increment bound higher than 0.0! Current value: {}",
         increment_upper_bound);
 
     // initialize a material using AEI which will 'die' at the end of this function
-    ViscoplasticMaterialSetup material_setup;
     auto viscoplastic_material = set_up_viscoplastic_material(material_setup).material;
     const Viscoplast::OverallState init_overall_state = viscoplastic_material->save_overall_state();
 
@@ -615,9 +615,12 @@ strain); this is optional, and only returned if the computation was successful
    *
    */
   ViscoplasticTestMaterial initialize_material_with_yield_surface_point(
-      const bool use_adaptive_estimate_interpolation, const YieldSurfacePoint yield_surface_point)
+      const bool use_adaptive_estimate_interpolation, const YieldSurfacePoint yield_surface_point,
+      ViscoplasticMaterialSetup material_setup = {})
   {
-    ViscoplasticMaterialSetup material_setup;
+    const Core::LinAlg::Matrix<3, 3> defgrad =
+        get_deformation_gradient_init_plastic_flow(yield_surface_point, 1.0, material_setup);
+
     material_setup.adaptive_estimate_interp_params.use_adaptive_estimate_interpolation =
         use_adaptive_estimate_interpolation;
     if (use_adaptive_estimate_interpolation)
@@ -627,8 +630,6 @@ strain); this is optional, and only returned if the computation was successful
     auto viscoplastic_material = viscoplastic_material_and_params.material;
 
 
-    const Core::LinAlg::Matrix<3, 3> defgrad =
-        get_deformation_gradient_init_plastic_flow(yield_surface_point);
     const Core::LinAlg::Matrix<3, 3>* defgrad_ptr = &defgrad;
     const double dummy_dt = 1.0;
     Teuchos::ParameterList params_list{};
@@ -899,17 +900,25 @@ strain); this is optional, and only returned if the computation was successful
   void generate_error_map(const std::string& output_name,
       const bool use_adaptive_estimate_interpolation, const YieldSurfacePoint yield_surface_point,
       const double max_tension_increment, const double max_shear_increment,
-      const double incrementation_rate)
+      const double incrementation_rate, const ViscoplasticMaterialSetup& setup = {})
   {
     auto runtime_csv_writer = Core::IO::RuntimeCsvWriter(0, get_output_control(), output_name);
     init_runtime_csv_writer(runtime_csv_writer);
     auto viscoplastic_material = initialize_material_with_yield_surface_point(
-        use_adaptive_estimate_interpolation, yield_surface_point)
+        use_adaptive_estimate_interpolation, yield_surface_point, setup)
                                      .material;
     std::vector<IncrementFullResults> error_map_results =
         iso_error_map(viscoplastic_material, max_tension_increment, max_shear_increment,
             NUM_SAMPLES_PER_INCREMENT_DIRECTION, incrementation_rate);
     write_to_csv(error_map_results, runtime_csv_writer);
+  }
+
+  ViscoplasticMaterialSetup thesis_material_setup()
+  {
+    ViscoplasticMaterialSetup setup;
+    setup.local_newton_params.res_tol = 1.0e-9;
+    setup.local_newton_params.incr_tol = 1.0e-9;
+    return setup;
   }
 
   /// Defines the class ("test" fixture) utilized to generate the error maps output to different
@@ -1196,6 +1205,35 @@ strain); this is optional, and only returned if the computation was successful
   {
     generate_error_map("tension_only_yield_point_incrementation_rate_1em3_IC_custom_range", true,
         YieldSurfacePoint::tension_only, 0.005, 0.02, 1.0e-3);
+  }
+
+  TEST_F(ViscoplasticMaterialErrorMaps,
+      TestGenerateErrorMapThesisTensionOnlyYieldPointLowIncrementationRateR)
+  {
+    generate_error_map("thesis_tension_only_yield_point_incrementation_rate_1em3_R", false,
+        YieldSurfacePoint::tension_only, 0.01, 0.01, 1.0e-3, thesis_material_setup());
+  }
+
+  TEST_F(ViscoplasticMaterialErrorMaps,
+      TestGenerateErrorMapThesisTensionOnlyYieldPointLowIncrementationRateICSameRangeAsR)
+  {
+    generate_error_map(
+        "thesis_tension_only_yield_point_incrementation_rate_1em3_IC_same_range_as_R", true,
+        YieldSurfacePoint::tension_only, 0.01, 0.01, 1.0e-3, thesis_material_setup());
+  }
+
+  TEST_F(ViscoplasticMaterialErrorMaps,
+      TestGenerateErrorMapThesisTensionOnlyYieldPointLowIncrementationRateIC)
+  {
+    generate_error_map("thesis_tension_only_yield_point_incrementation_rate_1em3_IC", true,
+        YieldSurfacePoint::tension_only, 0.1, 0.1, 1.0e-3, thesis_material_setup());
+  }
+
+  TEST_F(ViscoplasticMaterialErrorMaps,
+      TestGenerateErrorMapThesisTensionOnlyYieldPointLowIncrementationRateICCustomRange)
+  {
+    generate_error_map("thesis_tension_only_yield_point_incrementation_rate_1em3_IC_custom_range",
+        true, YieldSurfacePoint::tension_only, 0.005, 0.02, 1.0e-3, thesis_material_setup());
   }
 
 
