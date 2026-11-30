@@ -36,6 +36,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <iostream>
@@ -348,10 +349,14 @@ namespace
   /// get output control object to be used for writing csv files
   Core::IO::OutputControl get_output_control()
   {
-    const fs::path test_directory = fs::path(
-        "/data/ana/workspace/01_Projects/Paper-Time-Integration-of-Viscoplasticity/"
-        "aei-viscoplastic-local-integration/viscoplastic_material_error_maps/"
-        "viscoplastic-material-error-map-csv-files");
+    const char* output_directory = std::getenv("FOUR_C_ERROR_MAP_OUTPUT_DIR");
+    const fs::path test_directory =
+        output_directory != nullptr
+            ? fs::path(output_directory)
+            : fs::path(
+                  "/data/ana/workspace/01_Projects/Paper-Time-Integration-of-Viscoplasticity/"
+                  "aei-viscoplastic-local-integration/viscoplastic_material_error_maps/"
+                  "viscoplastic-material-error-map-csv-files");
     fs::create_directories(test_directory);
 
     /// control file name (without suffixes)
