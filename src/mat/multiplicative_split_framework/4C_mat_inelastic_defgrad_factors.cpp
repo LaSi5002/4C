@@ -2105,9 +2105,18 @@ Mat::InelasticDefgradTransvIsotropElastViscoplast::evaluate_state_quantities(
 
 
   // calculate equivalent plastic strain rate using the viscoplastic law
-  state_quantities.curr_equiv_plastic_strain_rate =
-      viscoplastic_laws_at_gp_[gp_]->evaluate_plastic_strain_rate(
-          state_quantities.curr_equiv_stress, plastic_strain, step, err_status, update_hist_var_);
+  if (use_rate_eliminated_and_inverse_flow_rule_residual() &&
+      eval_type == ViscoplastUtils::StateQuantityEvalType::full_eval)
+  {
+    state_quantities.curr_equiv_plastic_strain_rate =
+        (plastic_strain - local_integration_input.last_plastic_strain) / step;
+  }
+  else
+  {
+    state_quantities.curr_equiv_plastic_strain_rate =
+        viscoplastic_laws_at_gp_[gp_]->evaluate_plastic_strain_rate(
+            state_quantities.curr_equiv_stress, plastic_strain, step, err_status, update_hist_var_);
+  }
 
   if (eval_type == ViscoplastUtils::StateQuantityEvalType::plastic_strain_rate_only)
   {
@@ -2261,7 +2270,6 @@ Mat::InelasticDefgradTransvIsotropElastViscoplast::evaluate_state_quantity_deriv
   const bool rate_eliminated =
       parameter()->timint_type() == ViscoplastUtils::TimIntType::logarithmic &&
       use_rate_eliminated_and_inverse_flow_rule_residual();
-  const bool need_plastic_velocity_gradient_derivs = !local_jacobian_only || !rate_eliminated;
 
   // check whether to reevaluate the state or to keep the available state quantity values
   std::optional<ViscoplastUtils::StateQuantities> reevaluated_state_quantities;
@@ -2633,9 +2641,12 @@ Mat::InelasticDefgradTransvIsotropElastViscoplast::evaluate_state_quantity_deriv
   }
 
   // compute the relevant derivatives of the plastic strain rate
-  InelasticDefgradTransvIsotropElastViscoplastUtils::PlasticStrainRateDerivs evoEqFunctionDers =
-      viscoplastic_laws_at_gp_[gp_]->evaluate_derivatives_of_plastic_strain_rate(
-          equiv_stress, plastic_strain, step, err_status);
+  InelasticDefgradTransvIsotropElastViscoplastUtils::PlasticStrainRateDerivs evoEqFunctionDers{};
+  if (!rate_eliminated)
+  {
+    evoEqFunctionDers = viscoplastic_laws_at_gp_[gp_]->evaluate_derivatives_of_plastic_strain_rate(
+        equiv_stress, plastic_strain, step, err_status);
+  }
 
   // return if we get an error, all other calculations are useless since substepping is
   // triggered
@@ -2665,7 +2676,7 @@ Mat::InelasticDefgradTransvIsotropElastViscoplast::evaluate_state_quantity_deriv
   temp6x6 = dNpdMtheta_sym_dev;
   dNpdMtheta_sym_dev = Core::LinAlg::Voigt::modify_voigt_representation(temp6x6, 1.0, 2.0);
 
-  if (need_plastic_velocity_gradient_derivs)
+  if (!rate_eliminated)
   {
     Core::LinAlg::Matrix<6, 6> Np_dyad_Np_V(Core::LinAlg::Initialization::zero);
     Np_dyad_Np_V.multiply_nt(1.0, NpVstressform, NpVstrainform, 0.0);
