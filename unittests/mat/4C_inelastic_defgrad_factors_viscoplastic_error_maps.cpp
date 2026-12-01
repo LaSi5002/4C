@@ -154,6 +154,9 @@ namespace
             .max_iter = setup.local_newton_params.max_iter,
             .max_exceedance_fact_res_tol = setup.local_newton_params.max_exceedance_fact_res_tol,
             .max_exceedance_fact_incr_tol = setup.local_newton_params.max_exceedance_fact_incr_tol,
+            .line_search = setup.local_newton_params.line_search,
+            .use_rate_eliminated_and_inverse_flow_rule_residual =
+                setup.local_newton_params.use_rate_eliminated_and_inverse_flow_rule_residual,
         };
     material_data.add("LOCAL_NEWTON", local_newton_params);
     const auto error_registration_settings =
@@ -926,6 +929,40 @@ strain); this is optional, and only returned if the computation was successful
     return setup;
   }
 
+  ViscoplasticMaterialSetup thesis_reformulated_residual_material_setup(
+      const Core::Utils::LineSearch::LineSearchType line_search_type)
+  {
+    ViscoplasticMaterialSetup setup = thesis_material_setup();
+    setup.local_newton_params.use_rate_eliminated_and_inverse_flow_rule_residual = true;
+    setup.local_newton_params.line_search = {.type = line_search_type,
+        .alpha_init = 1.0,
+        .max_iter =
+            line_search_type == Core::Utils::LineSearch::LineSearchType::golden_section ? 200 : 20,
+        .reduction_factor = 0.5,
+        .backtracking = {.max_line_search_iterations = 4},
+        .armijo = {.c1 = 1.0e-4},
+        .grippo_lampariello_lucidi = {.rho = 1.0e-4, .max_history = 10},
+        .golden_section = {.min_alpha = 0.125, .interval_tol = 1.0e-8},
+        .recovery_policy = {.strategy = ViscoplastUtils::RecoveryStrategy::treat_as_too_high,
+            .individual_contraction_factor = {}}};
+    return setup;
+  }
+
+  void generate_thesis_tension_only_error_maps(
+      const std::string& method, const ViscoplasticMaterialSetup& setup)
+  {
+    const std::string prefix =
+        "thesis_" + method + "_tension_only_yield_point_incrementation_rate_1em3_";
+    generate_error_map(
+        prefix + "R", false, YieldSurfacePoint::tension_only, 0.01, 0.01, 1.0e-3, setup);
+    generate_error_map(prefix + "IC_same_range_as_R", true, YieldSurfacePoint::tension_only, 0.01,
+        0.01, 1.0e-3, setup);
+    generate_error_map(
+        prefix + "IC", true, YieldSurfacePoint::tension_only, 0.1, 0.1, 1.0e-3, setup);
+    generate_error_map(prefix + "IC_custom_range", true, YieldSurfacePoint::tension_only, 0.005,
+        0.02, 1.0e-3, setup);
+  }
+
   /// Defines the class ("test" fixture) utilized to generate the error maps output to different
   /// csv files.
   class ViscoplasticMaterialErrorMaps : public ::testing::Test
@@ -1239,6 +1276,46 @@ strain); this is optional, and only returned if the computation was successful
   {
     generate_error_map("thesis_tension_only_yield_point_incrementation_rate_1em3_IC_custom_range",
         true, YieldSurfacePoint::tension_only, 0.005, 0.02, 1.0e-3, thesis_material_setup());
+  }
+
+  TEST_F(ViscoplasticMaterialErrorMaps,
+      TestGenerateErrorMapsThesisReformulatedResidualTensionOnlyYieldPointLowIncrementationRate)
+  {
+    generate_thesis_tension_only_error_maps("reformulated_residual",
+        thesis_reformulated_residual_material_setup(Core::Utils::LineSearch::LineSearchType::none));
+  }
+
+  TEST_F(ViscoplasticMaterialErrorMaps,
+      TestGenerateErrorMapsThesisReformulatedResidualErrorAdaptiveNewtonTensionOnlyYieldPointLowIncrementationRate)
+  {
+    generate_thesis_tension_only_error_maps("reformulated_residual_error_adaptive_newton",
+        thesis_reformulated_residual_material_setup(
+            Core::Utils::LineSearch::LineSearchType::error_adaptive_newton));
+  }
+
+  TEST_F(ViscoplasticMaterialErrorMaps,
+      TestGenerateErrorMapsThesisReformulatedResidualArmijoBacktrackingTensionOnlyYieldPointLowIncrementationRate)
+  {
+    generate_thesis_tension_only_error_maps("reformulated_residual_armijo_backtracking",
+        thesis_reformulated_residual_material_setup(
+            Core::Utils::LineSearch::LineSearchType::armijo_backtracking));
+  }
+
+  TEST_F(ViscoplasticMaterialErrorMaps,
+      TestGenerateErrorMapsThesisReformulatedResidualGrippoLamparielloLucidiBacktrackingTensionOnlyYieldPointLowIncrementationRate)
+  {
+    generate_thesis_tension_only_error_maps(
+        "reformulated_residual_grippo_lampariello_lucidi_backtracking",
+        thesis_reformulated_residual_material_setup(
+            Core::Utils::LineSearch::LineSearchType::grippo_lampariello_lucidi_backtracking));
+  }
+
+  TEST_F(ViscoplasticMaterialErrorMaps,
+      TestGenerateErrorMapsThesisReformulatedResidualGoldenSectionTensionOnlyYieldPointLowIncrementationRate)
+  {
+    generate_thesis_tension_only_error_maps("reformulated_residual_golden_section",
+        thesis_reformulated_residual_material_setup(
+            Core::Utils::LineSearch::LineSearchType::golden_section));
   }
 
 
